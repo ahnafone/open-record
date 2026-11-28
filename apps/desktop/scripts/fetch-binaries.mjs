@@ -101,25 +101,25 @@ const YTDLP = {
 // reproducibility. These are explicit LGPL builds (no --enable-gpl).
 const FFMPEG_BTBN = {
   version: 'n8.1.3',
-  release: 'autobuild-2026-11-01-12-49',
-  base: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-01-12-49',
+  release: 'autobuild-2026-11-28-13-45',
+  base: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-28-13-45',
   license: 'LGPL-2.1-or-later',
   sums: {
     name: 'checksums.sha256',
-    sha256: '0b5f810fcbfe2df99282046b8ad6e604fd3bd42163aea544b2486540af660292',
+    sha256: '69157c6a4c22bd7d8c40f90b47bebe3db67ac1951a58ed11ffa9576b18d26a7e',
   },
   assets: {
     linux: {
       x64: {
-        name: 'ffmpeg-n8.1.3-29-gad3b795b72-linux64-lgpl-8.1.tar.xz',
-        sha256: 'e11f11b5d6fb4139d7468c241edc99ae904ecb25888f25247f39dff3f52928ec',
+        name: 'ffmpeg-n8.1.3-1004-g8524289d26-linux64-lgpl-8.1.tar.xz',
+        sha256: '675c01f8ecb1bd656f4c9b0772f5bd7cebc565fab34594e06d3a63677fb6d9b6',
         format: 'tar.xz',
       },
     },
     win32: {
       x64: {
-        name: 'ffmpeg-n8.1.3-29-gad3b795b72-win64-lgpl-8.1.zip',
-        sha256: 'a152a35aacfe7972dce74f1e1d2a1cfaabc8daa7bf8632e9473f70ad18c6c5d4',
+        name: 'ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-8.1.zip',
+        sha256: '9d158940d77b1f5686698f50e2b88c012fcf6593d2b870d7d31f54a96107bbd3',
         format: 'zip',
       },
     },
