@@ -1,7 +1,15 @@
-# Open Record v0.0.8 (beta)
+# Open Record v0.0.9 (beta)
 
 Open Record is a vinyl record-shop listening room: browse the crates, build playlists, import your
-own music and play it on a virtual turntable. This is the eighth beta.
+own music and play it on a virtual turntable. This is the ninth beta.
+
+## What's new in v0.0.9
+
+- **Much lighter sync:** the app now asks whether anything changed before pulling, and then downloads only the rows that did. It used to re-download your whole library, playlists and import history every minute, which could use up a Supabase project's monthly traffic in a few days.
+- **Sync on your own server:** when the server you use runs its own database, sign-in still goes through Supabase but your library, playlists, play counts and stack live on that server instead. Servers without one keep syncing through their Supabase project, exactly as before.
+- **Sync now means now:** the button does a full comparison, so a server database that was replaced or restored re-fills from your device.
+- **Clearer sync errors:** hitting a storage limit, sending too much at once or being asked to slow down now says so instead of showing a generic failure.
+- **Nightly database backups** for anyone running a server, with a documented restore path.
 
 ## What's new in v0.0.8
 
