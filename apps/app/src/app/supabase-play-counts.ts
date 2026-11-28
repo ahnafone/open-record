@@ -16,7 +16,8 @@ import { pageAll } from './supabase-sync';
  */
 const CHUNK = Math.max(500, FLUSH_CHUNK);
 
-interface PlayCountRow {
+/** One account play count row (`play_counts`; the server's `/sync/play-counts` uses the same names). */
+export interface PlayCountRow {
   track_id: string;
   count: number;
   first_played_at: string;
@@ -37,7 +38,7 @@ interface PlayCountRow {
 }
 
 /** What `record_plays` returns: the account totals of the batch's tracks. */
-interface PlayCountTotalRow {
+export interface PlayCountTotalRow {
   track_id: string;
   count: number;
   first_played_at: string;
@@ -112,7 +113,7 @@ const ms = (value: string) => Date.parse(value);
 const count = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 
 /** Untrusted row: null when the play window is unreadable. */
-function fromRow(r: PlayCountRow): SyncPlayCount | null {
+export function fromRow(r: PlayCountRow): SyncPlayCount | null {
   const firstPlayedAt = ms(r.first_played_at);
   const lastPlayedAt = ms(r.last_played_at);
   if (!Number.isFinite(firstPlayedAt) || !Number.isFinite(lastPlayedAt)) return null;
@@ -148,7 +149,7 @@ function fromRow(r: PlayCountRow): SyncPlayCount | null {
 }
 
 /** RPC result rows carry totals only, never the stored metadata copy. */
-function fromTotalRow(r: PlayCountTotalRow): SyncPlayCount | null {
+export function fromTotalRow(r: PlayCountTotalRow): SyncPlayCount | null {
   const firstPlayedAt = ms(r.first_played_at);
   const lastPlayedAt = ms(r.last_played_at);
   if (!Number.isFinite(firstPlayedAt) || !Number.isFinite(lastPlayedAt)) return null;
@@ -163,7 +164,8 @@ function fromTotalRow(r: PlayCountTotalRow): SyncPlayCount | null {
 /** Untrusted increment: at least one play, whatever the caller passed. */
 const plays = (n: number) => (Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1);
 
-function toPayload(p: SyncPlayIncrement) {
+/** One increment as `record_plays` / `POST /sync/play-counts/record` read it. */
+export function toPayload(p: SyncPlayIncrement) {
   return {
     track_id: p.trackId,
     count: plays(p.count),

@@ -77,6 +77,19 @@ function friendly(error: { message?: string; name?: string; status?: number }): 
 }
 
 /**
+ * Side steps of account deletion that live outside Supabase (the app wires
+ * them: the download server's own sync data when `sync` is `server`).
+ */
+export interface AccountHooks {
+  /**
+   * Called once the Supabase account is gone, with the access token captured
+   * before the deletion (it stays valid until it expires). A rejection is
+   * logged, never shown: the account is already deleted.
+   */
+  afterDeleteAccount?(accessToken: string | null): Promise<void>;
+}
+
+/**
  * `AuthPort` over `@supabase/supabase-js`. The library is loaded on first use,
  * so builds without a project never download it. The project is the build
  * constant, else what the download server offers (cached per server URL and
@@ -108,6 +121,7 @@ export class SupabaseAuth extends AuthPort {
   constructor(
     private readonly buildConfig: AuthProjectConfig | null,
     private readonly server?: ServerProjectSource,
+    private readonly hooks: AccountHooks = {},
   ) {
     super();
   }
@@ -236,11 +250,25 @@ export class SupabaseAuth extends AuthPort {
 
   async deleteAccount(): Promise<void> {
     const client = await this.requireClient();
+    // Captured first: once the account is gone the session cannot refresh, and
+    // the server's data delete below needs the bearer token.
+    const token = await this.accessToken();
     // SQL function (security definer) deletes only the caller's own account.
+    // It runs first: if it fails, nothing else is touched and the user can retry.
     const { error } = await client.rpc('delete_own_account');
     if (error?.code === 'PGRST202')
       throw new Error('Deleting accounts is not set up on this server yet.');
     if (error) throw friendly(error);
+    // Orphan window: from here the Supabase account is gone, but the server's
+    // sync rows remain until the hook below succeeds. If the hook fails, or the
+    // app closes first, those rows stay: the user cannot sign in again to retry.
+    // The captured token is the only way to remove them (it outlives the account
+    // until it expires), so the hook runs right away and is best effort.
+    await this.hooks
+      .afterDeleteAccount?.(token)
+      .catch((err: unknown) =>
+        console.warn('Account deleted, but its server sync data was not removed.', err),
+      );
     // The user is gone server-side; clear this device's session regardless.
     await client.auth.signOut({ scope: 'local' }).catch(() => undefined);
   }

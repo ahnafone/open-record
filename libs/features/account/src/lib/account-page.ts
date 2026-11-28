@@ -519,7 +519,8 @@ export class AccountPage {
   }
 
   protected async syncNow(): Promise<void> {
-    await this.sync.syncNow();
+    // A full pull: the user's way to recover from a restored or emptied cloud copy.
+    await this.sync.syncFull();
     if (this.sync.status() === 'idle') this.toast.show('Library synced');
   }
 

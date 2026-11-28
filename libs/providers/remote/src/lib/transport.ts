@@ -2,7 +2,7 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { AbortedError, NetworkError } from './errors';
 
 export interface HttpRequest {
-  method: 'GET' | 'POST' | 'HEAD';
+  method: 'GET' | 'POST' | 'HEAD' | 'DELETE';
   url: string;
   headers: Record<string, string>;
   /** JSON-serialisable body (POST). */

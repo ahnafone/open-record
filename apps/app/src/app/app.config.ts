@@ -63,6 +63,14 @@ import {
   createSessionPort,
   type ServerSessionOptions,
 } from './server-session';
+import {
+  BackendExclusionSync,
+  BackendPlayCounts,
+  BackendStackSync,
+  BackendSyncPort,
+  SyncBackendResolver,
+} from './sync-backend';
+import { HttpExclusionSync, HttpPlayCounts, HttpStackSync, HttpSyncPort, SyncHttp } from './sync-http';
 import { SupabaseAuth } from './supabase-auth';
 import { SupabasePlayCounts } from './supabase-play-counts';
 import { SupabaseExclusionSync } from './supabase-exclusions';
@@ -173,22 +181,25 @@ function guestStreamingAllowed(): boolean {
   return allowed;
 }
 
+/** The saved download server's URL (ready once settings are hydrated). */
+async function serverUrl(): Promise<string> {
+  await settingsAssigned;
+  await settings?.ready();
+  return settings?.downloadServerUrl() ?? '';
+}
+
 /**
  * Accounts: the build constant, else the project the download server offers
  * at `GET /app-config` (web: the same-origin server; phone: the paired one).
  */
 const supabase = new SupabaseAuth(SUPABASE_BUILD_CONFIG, {
-  serverUrl: async () => {
-    await settingsAssigned;
-    await settings?.ready();
-    return settings?.downloadServerUrl() ?? '';
-  },
-  fetchConfig: async (serverUrl) => {
+  serverUrl,
+  fetchConfig: async (server) => {
     // Read the body directly: `RemoteClient.appConfig()` drops `turnstileSiteKey`
     // (the public server's Request-access widget key).
     const res = await createDefaultTransport().request({
       method: 'GET',
-      url: `${serverUrl.replace(/\/+$/, '')}/app-config`,
+      url: `${server.replace(/\/+$/, '')}/app-config`,
       headers: { accept: 'application/json' },
       timeoutMs: 10_000,
     });
@@ -207,7 +218,22 @@ const supabase = new SupabaseAuth(SUPABASE_BUILD_CONFIG, {
         : undefined;
     return url && anonKey ? { url, anonKey, turnstileSiteKey } : null;
   },
+}, {
+  // Server mode keeps sync data on the download server. It is deleted after the
+  // Supabase account (so a failed account delete wipes nothing), with the token
+  // captured before. Best effort: see `SupabaseAuth.deleteAccount`.
+  afterDeleteAccount: async (token) => {
+    const choice = await syncBackend.resolve().catch(() => null);
+    // Unknown mode (server unreachable, nothing remembered): try anyway, since
+    // a Supabase-mode server answers 404 and that is only logged.
+    if (choice?.mode === 'supabase') return;
+    await syncHttp.deleteAccountData(token ?? undefined);
+  },
 });
+/** Account sync over the download server's `/sync/*` (server mode). */
+const syncHttp = new SyncHttp({ baseUrl: serverUrl, auth: supabase });
+/** Sync backend per call: the server's `/sync/*` or Supabase, per `/app-config`. */
+const syncBackend = new SyncBackendResolver(serverUrl);
 sources.register(new CatalogProvider());
 /** Imported files: a playable source and the store's file port. */
 const fileStore = createDefaultFileStore();
@@ -364,14 +390,44 @@ export const appConfig: ApplicationConfig = {
     { provide: UPDATE_APP_VERSION, useValue: APP_VERSION },
     { provide: AuthPort, useValue: supabase },
     { provide: AUTH_ACCESS_RECHECK, useValue: recheckServerAccess },
-    // Library + playlist metadata sync for signed-in users (same client).
-    { provide: SyncPort, useValue: new SupabaseSync(supabase) },
-    // Additive per-track play counts for signed-in users (same client).
-    { provide: PlayCountsPort, useValue: new SupabasePlayCounts(supabase) },
-    // Your Stack (queue entries) for signed-in users (same client).
-    { provide: StackSyncPort, useValue: new SupabaseStackSync(supabase) },
-    // Recent exclusions (12 h) for signed-in users, so shuffled fills skip what another device excluded (same client).
-    { provide: ExclusionSyncPort, useValue: new SupabaseExclusionSync(supabase) },
+    // Sync for signed-in users. Each port picks the download server's /sync
+    // routes or Supabase per call (`syncBackend`, from the server's app-config).
+    // Library + playlist metadata.
+    {
+      provide: SyncPort,
+      useValue: new BackendSyncPort(
+        syncBackend,
+        new HttpSyncPort(syncHttp, supabase),
+        new SupabaseSync(supabase),
+      ),
+    },
+    // Additive per-track play counts.
+    {
+      provide: PlayCountsPort,
+      useValue: new BackendPlayCounts(
+        syncBackend,
+        new HttpPlayCounts(syncHttp, supabase),
+        new SupabasePlayCounts(supabase),
+      ),
+    },
+    // Your Stack (queue entries).
+    {
+      provide: StackSyncPort,
+      useValue: new BackendStackSync(
+        syncBackend,
+        new HttpStackSync(syncHttp, supabase),
+        new SupabaseStackSync(supabase),
+      ),
+    },
+    // Recent exclusions (12 h), so shuffled fills skip what another device excluded.
+    {
+      provide: ExclusionSyncPort,
+      useValue: new BackendExclusionSync(
+        syncBackend,
+        new HttpExclusionSync(syncHttp),
+        new SupabaseExclusionSync(supabase),
+      ),
+    },
     // Player sync: WebSocket on the web, HTTP polling on native. Optional: the
     // stores only use it when provided, so anonymous/local mode is unchanged.
     { provide: SessionPort, useFactory: () => createSessionPort(sessionOptions()) },
