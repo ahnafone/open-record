@@ -19,11 +19,24 @@ export interface SyncLedgerEntry {
   d?: number;
 }
 
-/** Persisted under `SETTINGS_KEYS.syncState`. Ids, hashes and clocks only. */
+/** Persisted under `SETTINGS_KEYS.syncState`. Ids, hashes, clocks and cursors only. */
 export interface SyncLedger {
   v: 1;
   userId: string;
+  /**
+   * The cloud copy the entries agree with: `supabase` or `server:<url>` (see
+   * `SyncPort.backend`). Absent in ledgers written before backends existed,
+   * which were all Supabase.
+   */
+  backend?: string;
   lastSyncedAt?: number;
+  /** When the last full pull (every cloud row) finished. Absent in older ledgers. */
+  lastFullPullAt?: number;
+  /**
+   * The cloud's change cursor (ISO) from the last successful pull. Incremental
+   * pulls start 60 s before it. Absent until a pull reports one.
+   */
+  remoteCursor?: string;
   library: Record<string, SyncLedgerEntry>;
   playlists: Record<string, SyncLedgerEntry>;
   /** Import-history sessions (absent in ledgers written before they synced). */
@@ -36,8 +49,8 @@ export interface Clocked {
   deletedAt?: number;
 }
 
-export function emptyLedger(userId: string): SyncLedger {
-  return { v: 1, userId, library: {}, playlists: {}, importSessions: {} };
+export function emptyLedger(userId: string, backend: string): SyncLedger {
+  return { v: 1, userId, backend, library: {}, playlists: {}, importSessions: {} };
 }
 
 /** Reads a stored ledger, or null when absent or malformed. */
@@ -53,7 +66,13 @@ export function readLedger(raw: unknown): SyncLedger | null {
     !v.playlists
   )
     return null;
-  return v as SyncLedger;
+  const out = { ...(v as SyncLedger) };
+  // Optional fields from newer builds: keep only well-formed values (a bad
+  // cursor would make `new Date(...)` throw on every pass).
+  if (typeof out.backend !== 'string') delete out.backend;
+  if (typeof out.remoteCursor !== 'string' || !Number.isFinite(Date.parse(out.remoteCursor)))
+    delete out.remoteCursor;
+  return out;
 }
 
 /** Stable JSON (sorted keys, undefined dropped) for hashing. */
@@ -130,6 +149,27 @@ export interface MergeResult<T> {
   apply: T[];
 }
 
+export interface MergeOptions {
+  /**
+   * The remote map came from a partial pull. Rows absent from it are unchanged
+   * since the clock `agreed` holds for them (the ledger), not deleted and not
+   * unknown. An id with no agreed clock was never synced: the cloud lacks it.
+   */
+  partial?: { agreed: ReadonlyMap<string, Clocked> };
+}
+
+/** Clocks the cloud is known to hold, from a ledger's entries. */
+export function agreedClocks(
+  entries: Readonly<Record<string, SyncLedgerEntry>> | undefined,
+): Map<string, Clocked> {
+  return new Map(
+    Object.entries(entries ?? {}).map(([id, e]) => [
+      id,
+      e.d ? { updatedAt: e.u, deletedAt: e.d } : { updatedAt: e.u },
+    ]),
+  );
+}
+
 /**
  * Last-write-wins merge by `updatedAt`. On a tie the cloud copy wins unless
  * `same` says the contents already agree. Tombstones the other side never had
@@ -139,13 +179,19 @@ export function mergeRecords<T extends Clocked>(
   local: ReadonlyMap<string, T>,
   remote: ReadonlyMap<string, T>,
   same: (a: T, b: T) => boolean,
+  options: MergeOptions = {},
 ): MergeResult<T> {
   const push: T[] = [];
   const apply: T[] = [];
   for (const [id, l] of local) {
     const r = remote.get(id);
     if (!r) {
-      if (!l.deletedAt) push.push(l);
+      if (options.partial) {
+        // Unchanged in the cloud since the agreed clock: only a newer local
+        // change (a record or a tombstone) goes up.
+        const agreed = options.partial.agreed.get(id);
+        if (agreed ? l.updatedAt > agreed.updatedAt : !l.deletedAt) push.push(l);
+      } else if (!l.deletedAt) push.push(l);
     } else if (l.updatedAt > r.updatedAt) {
       push.push(l);
     } else if (r.updatedAt > l.updatedAt || !same(l, r)) {

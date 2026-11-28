@@ -383,18 +383,59 @@ export interface SyncSnapshot {
   library: SyncLibraryItem[];
   playlists: SyncPlaylist[];
   importSessions: SyncImportSession[];
+  /**
+   * Pulls only: the cloud's change cursor (ISO time) read when the snapshot was
+   * taken. The next incremental pull starts at it (less an overlap). Absent
+   * from pushes and from ports without a cursor (then pulls stay full).
+   */
+  cursor?: string;
 }
 
+/** Supabase, the default cloud copy (`SyncPort.backend`). */
+export const SUPABASE_SYNC_BACKEND = 'supabase';
+
+/** See `SyncPort.cursorBasis`. */
+export type SyncCursorBasis = 'clock' | 'stamp';
+
 /**
- * Cloud copy of the signed-in user's library and playlists (Supabase). The
- * app provides it next to `AuthPort`; without it sync is off. The remote side
- * applies last-write-wins on `updatedAt`, so pushing a stale item is harmless.
+ * Cloud copy of the signed-in user's library and playlists (Supabase or the
+ * download server). The app provides it next to `AuthPort`; without it sync is
+ * off. The remote side applies last-write-wins on `updatedAt`, so pushing a
+ * stale item is harmless.
  */
 export abstract class SyncPort {
   /** The account the cloud copy belongs to, or null when signed out / unconfigured. */
   abstract userId(): Promise<string | null>;
-  /** Every row of the account, tombstones included. */
-  abstract pull(): Promise<SyncSnapshot>;
+  /**
+   * Which cloud copy this port reads and writes: `supabase`, or
+   * `server:<normalised url>`. A ledger written against another copy is not
+   * reused. Optional (no method means `supabase`). Rejects when it cannot tell
+   * right now; the sync pass then does nothing rather than use a wrong copy.
+   */
+  backend?(): Promise<string>;
+  /**
+   * How this port's `cursor` relates to `head`, which decides whether an idle
+   * poll may skip the pull. `clock` (default): the cursor is a reading of the
+   * cloud's own clock taken before the pull; a skip needs `head` at or after
+   * `since` (the cursor less the overlap), so late-committing rows are re-read.
+   * `stamp`: the cursor is the newest stamp read (no clock reading); a skip needs
+   * `head <= cursor`, i.e. nothing newer than what was already read.
+   */
+  cursorBasis?(): Promise<SyncCursorBasis>;
+  /**
+   * Rows of the account, tombstones included. With `since` (ISO time), only
+   * rows changed at or after it, by the cloud's change stamp (server-stamped
+   * `synced_at`, or `updatedAt` where the cloud has no stamp): a partial
+   * snapshot. A row absent from a partial snapshot is unchanged since then,
+   * never deleted. Without `since`, every row. The snapshot carries `cursor`.
+   */
+  abstract pull(options?: { since?: string }): Promise<SyncSnapshot>;
+  /**
+   * Optional cheap probe: the newest change stamp (ISO time, the same clock
+   * `pull` filters on) of any row of the account, tombstones included, or null
+   * when the account has no rows. A port without it is always pulled.
+   */
+  abstract head?(): Promise<string | null>;
   /** Upsert these items, playlists and import sessions (tombstones included). */
   abstract push(changes: SyncSnapshot): Promise<void>;
 }

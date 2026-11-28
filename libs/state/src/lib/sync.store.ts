@@ -15,13 +15,16 @@ import { LibraryStore } from './library.store';
 import { PlaylistsStore } from './playlists.store';
 import {
   NetworkStatusPort,
+  SUPABASE_SYNC_BACKEND,
   SyncPort,
   type SyncImportSession,
   type SyncLibraryItem,
   type SyncPlaylist,
+  type SyncSnapshot,
   type SyncTrack,
 } from './ports';
 import {
+  agreedClocks,
   contentHash,
   emptyLedger,
   fromSyncTrack,
@@ -46,7 +49,23 @@ const RESUME_THROTTLE_MS = 60_000;
 /** Wait after a local library or playlist change before syncing it. */
 const CHANGE_DEBOUNCE_MS = 3_000;
 /** While the app is open and visible, check the cloud copy this often. */
-const POLL_MS = 60_000;
+const POLL_MS = 300_000;
+/**
+ * Incremental pulls start this long before the stored cursor. The cloud stamps
+ * a row when its write starts, so a write that commits late can carry a stamp
+ * just behind the cursor; the overlap re-reads those rows.
+ */
+const CURSOR_OVERLAP_MS = 60_000;
+/** Every cloud row is pulled at least this often, whatever the incremental pulls show. */
+const FULL_PULL_MS = 24 * 60 * 60_000;
+
+/**
+ * What a pass is for. `poll`: background check, skips the pull when the cloud
+ * has nothing new. `user`: a change, resume, network or "Sync now". `full`:
+ * sign-in. Pulls every row when the ledger has no full pull, or it is old.
+ */
+type PassKind = 'poll' | 'user' | 'full';
+const PASS_RANK: Record<PassKind, number> = { poll: 0, user: 1, full: 2 };
 
 type SessionContent = Omit<SyncImportSession, 'updatedAt' | 'deletedAt'>;
 
@@ -66,7 +85,10 @@ interface LibraryContent {
  *
  * Runs on sign-in, when the network comes back, when the app returns to the
  * foreground, after an import finishes matching, when import history changes
- * here (so deleted sessions leave the account too), and on `syncNow()`. A no-op
+ * here (so deleted sessions leave the account too), and on `syncNow()`. While
+ * the app is visible it also polls every `POLL_MS`; a poll pulls only when the
+ * cloud has a row newer than the last sync (`SyncPort.head`). Pulls are
+ * incremental (`since`) except on sign-in, first sync and once a day. A no-op
  * when signed out or when no `SyncPort` is provided.
  */
 @Injectable({ providedIn: 'root' })
@@ -102,6 +124,8 @@ export class SyncStore {
   private seenUser: string | null = null;
   private current: Promise<void> | null = null;
   private again = false;
+  /** Strongest kind requested since the last pass started. */
+  private queued: PassKind = 'poll';
   private lastAttempt = 0;
 
   constructor() {
@@ -123,7 +147,7 @@ export class SyncStore {
       const next = this.imports.status();
       const finished = importStatus === 'running' && next === 'done';
       importStatus = next;
-      if (finished) untracked(() => void this.syncNow());
+      if (finished) untracked(() => void this.request('user'));
     });
     // Saves, unsaves, new tracks or playlist edits made here (or applied from
     // the cloud, which settles after one quiet pass).
@@ -146,7 +170,7 @@ export class SyncStore {
       const next = this.sessions.changes();
       if (next === sessionChanges) return;
       sessionChanges = next;
-      untracked(() => void this.syncNow());
+      untracked(() => void this.request('user'));
     });
   }
 
@@ -157,7 +181,7 @@ export class SyncStore {
     if (this.changeTimer) clearTimeout(this.changeTimer);
     this.changeTimer = setTimeout(() => {
       this.changeTimer = null;
-      void this.syncNow();
+      void this.request('user');
     }, CHANGE_DEBOUNCE_MS);
   }
 
@@ -167,13 +191,13 @@ export class SyncStore {
     this.started = true;
     if (this.seenUser) void this.onSignedIn(this.seenUser);
     this.network?.onChange((state) => {
-      if (state.connected) void this.syncNow();
+      if (state.connected) void this.request('user');
     });
     // Pick up changes made on other devices while this one stays open.
     if (typeof setInterval === 'function')
       setInterval(() => {
         if (typeof document === 'undefined' || document.visibilityState === 'visible')
-          void this.syncNow();
+          void this.request('poll');
       }, POLL_MS);
     if (typeof document !== 'undefined')
       document.addEventListener('visibilitychange', () => {
@@ -181,7 +205,7 @@ export class SyncStore {
           document.visibilityState === 'visible' &&
           Date.now() - this.lastAttempt > RESUME_THROTTLE_MS
         )
-          void this.syncNow();
+          void this.request('user');
       });
   }
 
@@ -191,7 +215,22 @@ export class SyncStore {
    * failures land in `error`.
    */
   syncNow(): Promise<void> {
+    return this.request('user');
+  }
+
+  /**
+   * "Sync now" from the account page: a full pull of every cloud row, so a
+   * restored or emptied cloud copy (or a stale cursor) can be recovered by hand.
+   * Other callers use `syncNow()`, which pulls incrementally.
+   */
+  syncFull(): Promise<void> {
+    return this.request('full');
+  }
+
+  /** Queue a pass of `kind`; the strongest kind queued runs next. */
+  private request(kind: PassKind): Promise<void> {
     if (!this.enabled()) return Promise.resolve();
+    if (PASS_RANK[kind] > PASS_RANK[this.queued]) this.queued = kind;
     if (this.current) {
       this.again = true;
       return this.current;
@@ -206,7 +245,7 @@ export class SyncStore {
     const ledger = await this.readLedger();
     if (ledger?.userId === userId && ledger.lastSyncedAt)
       this._lastSyncedAt.set(ledger.lastSyncedAt);
-    await this.syncNow();
+    await this.request('full');
   }
 
   private async loop(): Promise<void> {
@@ -214,9 +253,11 @@ export class SyncStore {
     try {
       do {
         this.again = false;
+        const kind = this.queued;
+        this.queued = 'poll';
         this.lastAttempt = Date.now();
         try {
-          await this.syncOnce();
+          await this.syncOnce(kind);
           this._error.set(null);
         } catch (err) {
           this._error.set(syncErrorMessage(err));
@@ -228,21 +269,45 @@ export class SyncStore {
     }
   }
 
-  private async syncOnce(): Promise<void> {
+  private async syncOnce(kind: PassKind): Promise<void> {
     const port = this.port;
     if (!port) return;
     const userId = await port.userId();
     if (!userId || userId !== this.auth.user()?.id) return;
+    // Rejects (ends the pass with an error) when the cloud copy is not known
+    // yet, rather than syncing to a guessed one.
+    const backend = port.backend ? await port.backend() : SUPABASE_SYNC_BACKEND;
     await Promise.all([
       this.library.ready(),
       this.playlists.ready(),
       this.sessions.load(),
     ]);
 
+    // A ledger written against another cloud copy describes agreements that
+    // do not hold here: start over, as a first sync.
     const stored = await this.readLedger();
-    const ledger = stored?.userId === userId ? stored : emptyLedger(userId);
+    const usable =
+      stored &&
+      stored.userId === userId &&
+      (stored.backend ?? SUPABASE_SYNC_BACKEND) === backend
+        ? stored
+        : null;
+    const ledger = usable ?? emptyLedger(userId, backend);
     const firstSync = !ledger.lastSyncedAt;
     const now = Date.now();
+    // Incremental pulls start at the stored cursor (less an overlap). A full
+    // pull covers first sync, sign-in, a ledger with no cursor yet, a ledger
+    // from before full pulls were tracked, and anything older than FULL_PULL_MS.
+    const full =
+      firstSync ||
+      kind === 'full' ||
+      !ledger.remoteCursor ||
+      !ledger.lastFullPullAt ||
+      now - ledger.lastFullPullAt >= FULL_PULL_MS;
+    const since =
+      full || !ledger.remoteCursor
+        ? undefined
+        : new Date(Date.parse(ledger.remoteCursor) - CURSOR_OVERLAP_MS).toISOString();
 
     // ---- Local state with clocks ----
     const lib = await this.collectLibrary();
@@ -297,21 +362,37 @@ export class SyncStore {
     }
 
     // ---- Merge with the cloud copy ----
-    const remote = await port.pull();
+    // A background poll with nothing new in the cloud pulls nothing: the merge
+    // then only uploads local changes since the agreed clocks.
+    const pulled =
+      kind !== 'poll' ||
+      since === undefined ||
+      (await this.cloudChanged(port, since, ledger.remoteCursor ?? since));
+    const remote: SyncSnapshot = pulled
+      ? await port.pull(since === undefined ? undefined : { since })
+      : { library: [], playlists: [], importSessions: [] };
+    // The cursor a pull reports is the next incremental start. A pull without
+    // one (an old server) leaves none, so the next pass is a full pull.
+    const cursor = pulled ? remote.cursor : ledger.remoteCursor;
+    const partialFor = (entries: Record<string, SyncLedgerEntry> | undefined) =>
+      since === undefined ? {} : { partial: { agreed: agreedClocks(entries) } };
     const lMerge = mergeRecords(
       localLib,
       new Map(remote.library.map((i) => [i.trackId, i])),
       (a, b) => libraryHash(a) === libraryHash(b),
+      partialFor(ledger.library),
     );
     const pMerge = mergeRecords(
       localPl,
       new Map(remote.playlists.map((p) => [p.id, p])),
       (a, b) => playlistHash(a) === playlistHash(b),
+      partialFor(ledger.playlists),
     );
     const sMerge = mergeRecords(
       localSessions,
       new Map(remote.importSessions.map((s) => [s.id, s])),
       (a, b) => sessionHash(a) === sessionHash(b),
+      partialFor(ledger.importSessions),
     );
     // First-sync clocks of 0 only lose ties; uploads carry a real time.
     for (const i of lMerge.push) if (!i.updatedAt) i.updatedAt = now;
@@ -346,7 +427,14 @@ export class SyncStore {
     const next: SyncLedger = {
       v: 1,
       userId,
+      backend,
       lastSyncedAt: Date.now(),
+      ...(full
+        ? { lastFullPullAt: now }
+        : ledger.lastFullPullAt !== undefined
+          ? { lastFullPullAt: ledger.lastFullPullAt }
+          : {}),
+      ...(cursor ? { remoteCursor: cursor } : {}),
       library: {
         ...keptLib,
         ...nextLedger(after.content, libClock, contentHash),
@@ -356,7 +444,9 @@ export class SyncStore {
     };
     // Skip the (large) ledger write when only the timestamp would change; it
     // is still refreshed at least hourly so "last synced" survives a restart.
+    // A pass that pulled always writes: its `lastSyncedAt` is the next cursor.
     const unchanged =
+      !pulled &&
       stored === ledger &&
       now - (ledger.lastSyncedAt ?? 0) < LEDGER_REFRESH_MS &&
       sameLedgerContent(ledger, next);
@@ -367,6 +457,30 @@ export class SyncStore {
       );
     }
     this._lastSyncedAt.set(next.lastSyncedAt ?? null);
+  }
+
+  /**
+   * Whether the cloud has news that the incremental pull (`since`, `cursor`)
+   * would return. The test depends on the port's `cursorBasis`:
+   * - `clock`: a change at or after `since` (the overlap included), so rows
+   *   committed late, stamped just behind the cursor, are still read.
+   * - `stamp`: a change newer than the cursor. The cursor is itself a stamp
+   *   the cloud already reported, so `since`'s overlap cannot help here.
+   * A port without a probe, or a failed probe, counts as changed (the pull
+   * then decides).
+   */
+  private async cloudChanged(port: SyncPort, since: string, cursor: string): Promise<boolean> {
+    if (!port.head) return true;
+    try {
+      const basis = port.cursorBasis ? await port.cursorBasis() : 'clock';
+      const head = await port.head();
+      if (head === null) return false;
+      return basis === 'stamp'
+        ? Date.parse(head) > Date.parse(cursor)
+        : Date.parse(head) >= Date.parse(since);
+    } catch {
+      return true;
+    }
   }
 
   /**
