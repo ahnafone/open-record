@@ -27,6 +27,13 @@ declare module 'fastify' {
      * checked as before.
      */
     guest?: boolean;
+    /**
+     * Set `config: { skipGate: true }` on a route that a verified user must reach
+     * even when the approval gate refuses them (REQUIRE_APPROVAL). The JWT is still
+     * verified; the route itself must only act on `request.userId`. Used by
+     * DELETE /sync/account-data, so a removed account can still clear its rows.
+     */
+    skipGate?: boolean;
   }
   interface FastifyRequest {
     /**
@@ -208,7 +215,8 @@ export async function requireAccount(
  * Approval gate (public mode, `REQUIRE_APPROVAL`): a verified Supabase user the
  * gate refuses gets `403 access-not-approved`. That is not a credential
  * failure, so it is neither counted nor answered with `WWW-Authenticate`. The
- * static token (`userId: null`) skips the gate.
+ * static token (`userId: null`) skips the gate, and so does a route marked
+ * `config: { skipGate: true }` (the token is still verified).
  *
  * Guest access (`guest`, GUEST_STREAMING): a request on a `config: { guest: true }`
  * route with no Authorization header at all is counted against its client IP
@@ -249,7 +257,12 @@ export function registerAuth(
     const presented = match?.[1].trim() ?? '';
     const verified = presented ? await verify(presented) : null;
     if (verified) {
-      if (gate && verified.userId !== null && !(await gate(verified.userId))) {
+      if (
+        gate &&
+        verified.userId !== null &&
+        !request.routeOptions.config?.skipGate &&
+        !(await gate(verified.userId))
+      ) {
         return reply.code(403).send({ error: 'access-not-approved' });
       }
       request.userId = verified.userId;

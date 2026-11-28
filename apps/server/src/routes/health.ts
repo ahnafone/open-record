@@ -15,7 +15,8 @@ export const pingRoutes: FastifyPluginAsync = async (app) => {
 /**
  * Public client config (no token): the Supabase URL and anon key the web app
  * signs in with, and the Turnstile site key. All are public values; the JWT
- * secret and the service-role key are never included.
+ * secret and the service-role key are never included. `sync` says where account
+ * data lives: `server` (this server's /sync/* routes) or `supabase`.
  */
 export const appConfigRoutes: FastifyPluginAsync<RouteOptions> = async (app, { config }) => {
   app.get('/app-config', { config: { public: true } }, async (_request, reply) => {
@@ -26,6 +27,7 @@ export const appConfigRoutes: FastifyPluginAsync<RouteOptions> = async (app, { c
       supabaseAnonKey,
       turnstileSiteKey,
       guestStreaming: config.guestStreaming,
+      sync: config.databaseUrl ? 'server' : 'supabase',
     };
     return body;
   });

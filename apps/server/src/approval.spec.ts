@@ -3,6 +3,8 @@ import { SignJWT } from 'jose';
 import { buildApp } from './app';
 import { ConfigError, loadConfig } from './config';
 import { appConfigRoutes } from './routes/health';
+import { syncRoutes } from './routes/sync';
+import { MemorySyncStore } from './services/sync-store-memory';
 
 const TOKEN = 'test-token-0123456789abcdef';
 const JWT_SECRET = 'super-secret-jwt-token-with-at-least-32-characters';
@@ -120,6 +122,7 @@ describe('approval gate (REQUIRE_APPROVAL)', () => {
       supabaseAnonKey: 'public-anon-key',
       turnstileSiteKey: '0x4AAAAAAA-public',
       guestStreaming: false,
+      sync: 'supabase',
     });
     expect(res.body).not.toContain(SERVICE_KEY);
   });
@@ -147,5 +150,91 @@ describe('approval gate configuration', () => {
 
   it('rejects an ADMIN_USER_ID that is not a UUID', () => {
     expect(() => loadConfig({ ...base, ADMIN_USER_ID: 'not-a-uuid' })).toThrow(ConfigError);
+  });
+});
+
+describe('approval gate and account deletion (sync)', () => {
+  let app: FastifyInstance;
+  let store: MemorySyncStore;
+
+  beforeAll(async () => {
+    store = new MemorySyncStore();
+    app = await buildApp(
+      loadConfig({
+        OPEN_RECORD_TOKEN: TOKEN,
+        SUPABASE_JWT_SECRET: JWT_SECRET,
+        SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+        SUPABASE_ANON_KEY: 'public-anon-key',
+        REQUIRE_APPROVAL: 'true',
+        TURNSTILE_SITE_KEY: '0x4AAAAAAA-public',
+      }),
+      { cast: false, fetchImpl: fakeFetch, syncStore: store, routes: [syncRoutes] },
+    );
+  });
+
+  afterAll(() => app.close());
+
+  it('lets a gate-refused user delete their sync data, while every other /sync route stays 403', async () => {
+    await store.pushLibrary(DENIED, [
+      {
+        track_id: 't1',
+        provider_id: 'youtube',
+        title: 'T',
+        artist: null,
+        album: null,
+        year: null,
+        genre: null,
+        duration_sec: null,
+        art_url: null,
+        isrc: null,
+        spotify_id: null,
+        source_site: null,
+        source_url: null,
+        source_id: null,
+        saved: true,
+        saved_at: null,
+        updated_at: '2026-01-01T00:00:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+    const auth = { authorization: `Bearer ${await sign(DENIED)}` };
+
+    for (const [method, url] of [
+      ['GET', '/sync/head'],
+      ['GET', '/sync/pull'],
+      ['GET', '/sync/play-counts'],
+      ['GET', '/sync/stack'],
+      ['POST', '/sync/push'],
+    ] as const) {
+      const res = await app.inject({ method, url, headers: auth, payload: method === 'POST' ? {} : undefined });
+      expect(res.statusCode, `${method} ${url}`).toBe(403);
+      expect(res.json()).toEqual({ error: 'access-not-approved' });
+    }
+
+    const deleted = await app.inject({ method: 'DELETE', url: '/sync/account-data', headers: auth });
+    expect(deleted.statusCode).toBe(204);
+    expect((await store.pull(DENIED, null)).library).toEqual([]);
+  });
+
+  it('refuses the static owner token on the delete route (skipGate does not open it)', async () => {
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/sync/account-data',
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: 'account-required' });
+  });
+
+  it('still refuses a missing or invalid token on the delete route', async () => {
+    const anon = await app.inject({ method: 'DELETE', url: '/sync/account-data' });
+    expect(anon.statusCode).toBe(401);
+    const bad = await app.inject({
+      method: 'DELETE',
+      url: '/sync/account-data',
+      headers: { authorization: 'Bearer aaa.bbb.ccc' },
+    });
+    expect(bad.statusCode).toBe(401);
   });
 });

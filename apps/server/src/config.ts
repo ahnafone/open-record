@@ -117,7 +117,18 @@ export interface ServerConfig {
   supabaseServiceRoleKey: string | null;
   /** Supabase user id (UUID, lowercase) that bypasses the approval gate. */
   adminUserId: string | null;
+  /**
+   * Postgres connection string for account sync (DATABASE_URL). Null = sync stays
+   * on Supabase (`sync: 'supabase'` in /app-config) and the /sync routes are not
+   * registered. Never logged or echoed: it carries the database password.
+   */
+  databaseUrl: string | null;
+  /** Requests per minute per signed-in user across all /sync routes (SYNC_RATE_LIMIT_MAX). */
+  syncRateLimitMax: number;
 }
+
+/** Which backend holds account sync data: this server's Postgres or Supabase. */
+export type SyncBackend = 'server' | 'supabase';
 
 /** Body of GET /app-config: what the web app needs to sign in with Supabase. */
 export interface AppConfig {
@@ -131,6 +142,8 @@ export interface AppConfig {
 export interface PublicAppConfig extends AppConfig {
   /** True when GUEST_STREAMING is on: signed-out callers may use /search, /resolve, /stream. */
   guestStreaming: boolean;
+  /** `server` when DATABASE_URL is set (sync via /sync/*), else `supabase` (direct PostgREST). */
+  sync: SyncBackend;
 }
 
 export interface SupabaseAuthConfig {
@@ -299,7 +312,23 @@ export function loadConfig(env: Env = process.env): ServerConfig {
     appConfig: appConfig(env),
     supabaseUrl: supabaseUrl(env) ?? null,
     ...approvalConfig(env),
+    databaseUrl: databaseUrl(env),
+    // 300/min: a first sync of the 100k-row library cap is 200 pushes of 500 rows.
+    syncRateLimitMax: int(env, 'SYNC_RATE_LIMIT_MAX', 300, 1, 100_000),
   };
+}
+
+/**
+ * DATABASE_URL: a postgres:// or postgresql:// URL, or unset. The error names
+ * the variable only; the value holds the password and must not be printed.
+ */
+function databaseUrl(env: Env): string | null {
+  const raw = env['DATABASE_URL']?.trim();
+  if (!raw) return null;
+  if (!/^postgres(ql)?:\/\/\S+$/i.test(raw)) {
+    throw new ConfigError('DATABASE_URL must be a postgres:// URL');
+  }
+  return raw;
 }
 
 /**

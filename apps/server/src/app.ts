@@ -24,6 +24,8 @@ import { createGuestLimiter } from './services/guest-limit';
 import { CastService } from './services/cast';
 import { CastDiscovery } from './services/cast-discovery';
 import { loadOrCreateCastSecret, MediaRelay } from './services/media-relay';
+import { createPgSyncStore } from './services/sync-store-pg';
+import type { SyncStore } from './services/sync-store';
 import { SessionService } from './services/session';
 import { UploadCache } from './services/upload-cache';
 import { configureResolveLimits, resolveStream, type StreamResponse } from './services/ytdlp';
@@ -64,6 +66,12 @@ export interface BuildAppOptions {
    */
   accessGate?: AccessGate;
   fetchImpl?: typeof fetch;
+  /**
+   * Account sync store for the /sync routes. Omit to connect to DATABASE_URL
+   * (when set) and own that connection; pass a store to inject one (the caller
+   * owns it); `null` registers no /sync routes.
+   */
+  syncStore?: SyncStore | null;
 }
 
 /** Builds the Fastify instance: CORS, rate limit, bearer auth, then route plugins. */
@@ -201,10 +209,28 @@ export async function buildApp(
     });
   }
 
+  // Account sync (DATABASE_URL). A configured database that cannot be reached or
+  // migrated stops the start: /app-config would otherwise promise `sync: server`.
+  let syncStore: SyncStore | null = null;
+  if (options.syncStore !== undefined) {
+    syncStore = options.syncStore;
+  } else if (config.databaseUrl) {
+    try {
+      const store = await createPgSyncStore(config.databaseUrl);
+      syncStore = store;
+      app.addHook('onClose', async () => store.close());
+      app.log.info({ migrations: store.appliedMigrations }, 'sync database ready');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new ConfigError(`DATABASE_URL: sync database unavailable (${reason})`);
+    }
+  }
+
   const routeOptions: RouteOptions = {
     config,
     verifyToken: verify,
     accessGate,
+    sync: syncStore,
     sessions: sessions ?? undefined,
     relay: castServices?.relay ?? null,
     cast: castServices?.cast ?? null,

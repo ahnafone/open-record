@@ -23,6 +23,7 @@ const runtimeDeps = [
   'bonjour-service',
   'castv2-client',
   'jose',
+  'postgres',
   'qrcode',
 ];
 
