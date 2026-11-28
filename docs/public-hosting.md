@@ -268,3 +268,111 @@ End-to-end flow:
 - The approval gate limits who can use the service, not what it does. Keep the instance invite-only, do not advertise it, and treat `cookies.txt` as a credential (never commit it; keep it outside the repo; `chmod 600`).
 - Keep `apps/server/.env` (`chmod 600`), `supabase/functions/.env`, and the Cloudflare credentials JSON out of git and out of logs. Rotate the Resend key, Turnstile secret, `REQUEST_IP_SALT`, and any leaked token immediately if exposed.
 - Rotate `ADMIN_USER_ID`'s password regularly; the admin account is the only way to approve access.
+
+---
+
+## (i) Sync database (Postgres in Docker)
+
+Sync data (saved songs, playlists, Your Stack, import history, queue) lives in a dedicated Postgres 18 container on this host. Supabase stays for Auth only. The container is `open-record-db`, defined in the repo-root `docker-compose.yml`. It is separate from any other Postgres on the machine (for example `grocery-helper-db` on host port 5432); do not reuse its name, volume or port.
+
+### Start and stop
+
+```bash
+cp .env.example .env && chmod 600 .env       # then set OPEN_RECORD_DB_PASSWORD (openssl rand -hex 32)
+npm run db:up                                 # docker compose up -d open-record-db
+docker compose ps                             # health should reach "healthy"
+npm run db:logs                               # follow logs
+npm run db:down                               # stop and remove the container; the volume is KEPT
+```
+
+Never run `docker compose down -v`: that deletes the `open-record-pgdata` volume and all sync data. Take a backup first.
+
+### Environment
+
+| Variable | File | Purpose |
+| --- | --- | --- |
+| `OPEN_RECORD_DB_PASSWORD` | root `.env` | Required. Password for the `open_record` role. No default; compose refuses to start without it. |
+| `OPEN_RECORD_DB_PORT` | root `.env` | Optional. Host port, bound to `127.0.0.1` only. Default `5433`. |
+| `DATABASE_URL` | `apps/server/.env` | Server connection string (see below). |
+
+`DATABASE_URL` format (use the same password and port as above; the hex password needs no URL-encoding):
+
+```bash
+DATABASE_URL=postgres://open_record:<OPEN_RECORD_DB_PASSWORD>@127.0.0.1:5433/open-record-db
+```
+
+Self-hosters can leave `DATABASE_URL` unset. Sync then keeps using their own Supabase project, as in the README. Only this public host needs the container.
+
+Fail-fast: when `DATABASE_URL` is set but the database cannot be reached or migrated, the server refuses to start (`DATABASE_URL: sync database unavailable (...)`). It does not fall back to Supabase sync, so a down database shows up as a failed unit, not as silently different sync behaviour. Check `journalctl --user -u open-record-server` after a restart.
+
+### Tests against Postgres
+
+`npm run test:server:pg` runs the Postgres-backed sync tests (`apps/server/src/routes/sync.spec.ts`). It runs the migrations in the database named by `TEST_DATABASE_URL` and deletes the rows of two fixed test user ids there. It does not wipe the database.
+
+- **Read from `TEST_DATABASE_URL`, never `DATABASE_URL`.** An exported `DATABASE_URL` (the server's own setting) cannot start these tests, and `nx test server` never runs them.
+- **Scratch databases only.** The database name must match `/(test|scratch)/i`, otherwise the script refuses to run. `ALLOW_PG_TESTS=1` overrides that check; do not use it against `open-record-db` or any database with real data. The match is a substring check, so a name like `latest` also passes: pick a name that clearly says test or scratch. Create one with `createdb -h 127.0.0.1 -p <port> -U <user> open-record-test`.
+- Before it runs, the script prints the host and database it will use.
+- Without `TEST_DATABASE_URL` the script exits with an error. The normal test run (`npm test`, or `npx nx run server:test`) skips these Postgres tests and runs the same sync contract against the in-memory store.
+
+```bash
+TEST_DATABASE_URL=postgres://<user>:<password>@127.0.0.1:<port>/open-record-test npm run test:server:pg
+```
+
+Compose uses the named volume `open-record-pgdata`, mounted at `/var/lib/postgresql`. postgres:18 keeps its data under `/var/lib/postgresql/18/docker`, so do not change the mount to `/var/lib/postgresql/data`.
+
+### Backups
+
+`scripts/backup-db.sh` runs `pg_dump` inside the container and writes a gzipped plain-SQL dump:
+
+```text
+~/backups/open-record/open-record-YYYYmmdd-HHMMSS.sql.gz
+```
+
+- Folder is created `0700`, files are `0600`. The raw dump goes to a hidden temp file first. The script keeps it only if pg_dump's end marker (`PostgreSQL database dump complete`) is present, so a truncated dump is never published. Then it is gzipped and tested with `gzip -t`, and renamed into place. No partial `open-record-*.sql.gz` is left behind, and temp files from a killed run are removed after a day.
+- Retention: keeps the newest `KEEP` dumps (default 14). It deletes only files named exactly `open-record-YYYYmmdd-HHMMSS.sql.gz` in `BACKUP_DIR`; other files are never touched.
+- Env: `BACKUP_DIR` (default `$HOME/backups/open-record`), `KEEP` (default 14), `CONTAINER` (default `open-record-db`).
+- Run by hand: `npm run db:backup`. The container must be running.
+
+Nightly at 03:30 with a systemd **user** timer (`Persistent=true`, so a run missed while the machine was off runs at next start). The units are in `deploy/systemd/` and assume the repo is at `~/Github/open-record`. Install (this is manual; nothing is installed by the repo):
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/open-record-db-backup.service deploy/systemd/open-record-db-backup.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now open-record-db-backup.timer
+systemctl --user list-timers open-record-db-backup.timer
+systemctl --user start open-record-db-backup.service        # optional: run once now
+journalctl --user -u open-record-db-backup -n 20 --no-pager
+```
+
+The user running the timer must be able to run `docker` (member of the `docker` group), and `loginctl enable-linger` (section (b)) lets it run when nobody is logged in.
+
+Copy backups off this machine as well. A dump in the same folder does not protect against losing the disk.
+
+### Restore
+
+A restore **replaces** the current database. Stop anything writing to it first (the server, if it uses `DATABASE_URL`), and take a fresh backup before you start.
+
+```bash
+systemctl --user stop open-record-server                       # if the server uses DATABASE_URL
+docker exec open-record-db dropdb -U open_record --if-exists open-record-db
+docker exec open-record-db createdb -U open_record open-record-db
+gunzip -c ~/backups/open-record/open-record-YYYYmmdd-HHMMSS.sql.gz \
+  | docker exec -i open-record-db psql -U open_record -d open-record-db -v ON_ERROR_STOP=1 -q
+systemctl --user start open-record-server
+```
+
+The container's superuser connects over the local socket without a password, so the commands above need no password.
+
+**After restoring an older backup:** the restored database can be older than what the clients last synced. A client that already has its cursor may then miss rows it has not re-pushed, until its next full pull. To close the gap, do one of these on each device:
+
+- Sign out and sign back in. That forces a full pull.
+- Or wait for the daily full pull.
+
+**Account deletion and restores:** `DELETE /sync/account-data` is re-runnable. On a server without the approval gate (`REQUIRE_APPROVAL` unset), another device with an unexpired JWT can write rows back after a delete, until that JWT expires. Sign out on the other devices, then run the delete again if needed. See `docs/sync-api.md`.
+
+### Upgrades
+
+- **Minor updates** (18.x): take a backup, then `docker compose pull open-record-db && docker compose up -d open-record-db`. The data directory is compatible.
+- **Major upgrades** (for example 18 to 19): the data directory is not compatible across majors. Take a backup, `npm run db:down`, change the image tag in `docker-compose.yml`, start the container on a **new** volume name (or move the old volume aside), then restore the dump as above. Check the restored data before you delete the old volume.
+- Test any upgrade on a copy of a fresh dump before touching the live container.

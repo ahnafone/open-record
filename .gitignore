@@ -76,6 +76,9 @@ apps/app/android/keystore.properties
 *.jks
 *.keystore
 
+# Root env for docker-compose.yml (OPEN_RECORD_DB_PASSWORD). The template .env.example stays tracked.
+/.env
+
 # Download server local config and data
 apps/server/.env
 apps/server/data

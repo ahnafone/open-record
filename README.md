@@ -223,6 +223,11 @@ Use the anon key only; never put a `service_role` or `sb_secret_...` key in the 
 config or a build. Sync covers metadata, saved songs, playlists, Your Stack and import history, never audio;
 conflicts are last-write-wins.
 
+**Sync database (optional):** sync can instead be stored in a Postgres you run, set with `DATABASE_URL`
+in `apps/server/.env`. Supabase then remains for sign-in only. Self-hosters can omit `DATABASE_URL` and
+keep using their own Supabase project for sync, as above. The public host's Docker setup is described in
+[docs/public-hosting.md](docs/public-hosting.md).
+
 ## Stream-link server
 
 [apps/server](apps/server/README.md) is a small self-hosted Fastify + `yt-dlp` server. It finds a

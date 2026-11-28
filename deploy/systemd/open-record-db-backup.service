@@ -1,0 +1,13 @@
+# Systemd USER unit: nightly dump of the open-record-db container.
+# Install: see docs/public-hosting.md (section i). Assumes the repo lives at ~/Github/open-record.
+
+[Unit]
+Description=Open Record Postgres backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Github/open-record
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BACKUP_DIR=%h/backups/open-record
+Environment=KEEP=14
+ExecStart=/bin/bash %h/Github/open-record/scripts/backup-db.sh

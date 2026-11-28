@@ -1,0 +1,13 @@
+# Systemd USER timer: runs open-record-db-backup.service nightly at 03:30 local time.
+# Persistent=true runs a missed run (machine was off or asleep) at the next start.
+
+[Unit]
+Description=Nightly Open Record Postgres backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+Unit=open-record-db-backup.service
+
+[Install]
+WantedBy=timers.target

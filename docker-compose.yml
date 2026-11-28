@@ -1,0 +1,29 @@
+# Dedicated Postgres for Open Record sync data (Supabase stays for Auth only).
+# Setup: cp .env.example .env, then set OPEN_RECORD_DB_PASSWORD. See docs/public-hosting.md.
+name: open-record
+
+services:
+  open-record-db:
+    image: postgres:18
+    container_name: open-record-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: open-record-db
+      POSTGRES_USER: open_record
+      POSTGRES_PASSWORD: ${OPEN_RECORD_DB_PASSWORD:?Set OPEN_RECORD_DB_PASSWORD in .env (see .env.example)}
+    # Loopback only: the server on this host connects here; nothing on the LAN can.
+    ports:
+      - "127.0.0.1:${OPEN_RECORD_DB_PORT:-5433}:5432"
+    volumes:
+      # postgres:18 keeps PGDATA under /var/lib/postgresql/18/docker, so mount the parent.
+      - open-record-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U open_record -d open-record-db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  open-record-pgdata:
+    name: open-record-pgdata
