@@ -37,7 +37,7 @@ server uses it for media probing/remuxing.
 
 ### Linux x64 and Windows x64 (LGPL build)
 
-- Build: BtbN/FFmpeg-Builds `autobuild-2026-11-01-12-49`, FFmpeg n8.1.3,
+- Build: BtbN/FFmpeg-Builds `autobuild-2026-11-28-13-45`, FFmpeg n8.1.3,
   explicit LGPL variant (built without `--enable-gpl`).
 - License: LGPL-2.1-or-later.
 - Source: <https://github.com/FFmpeg/FFmpeg> (tag `n8.1.3`) and the build
@@ -45,8 +45,8 @@ server uses it for media probing/remuxing.
 - License text: <https://ffmpeg.org/legal.html> and the `LICENSE` file in the
   build archive.
 - Pinned archives:
-  - `ffmpeg-n8.1.3-29-gad3b795b72-linux64-lgpl-8.1.tar.xz`
-  - `ffmpeg-n8.1.3-29-gad3b795b72-win64-lgpl-8.1.zip`
+  - `ffmpeg-n8.1.3-1004-g8524289d26-linux64-lgpl-8.1.tar.xz`
+  - `ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-8.1.zip`
 
 ### macOS arm64 and x64 (ffmpeg-static build)
 

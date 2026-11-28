@@ -21,8 +21,8 @@
  *   <base>/yt-dlp_linux
  *   <base>/yt-dlp.exe
  *   <base>/yt-dlp_macos
- *   <base>/ffmpeg-n8.1.3-29-gad3b795b72-linux64-lgpl-8.1.tar.xz
- *   <base>/ffmpeg-n8.1.3-29-gad3b795b72-win64-lgpl-8.1.zip
+ *   <base>/ffmpeg-n8.1.3-1004-g8524289d26-linux64-lgpl-8.1.tar.xz
+ *   <base>/ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-8.1.zip
  *   <base>/ffmpeg-darwin-arm64.gz
  *   <base>/ffmpeg-darwin-x64.gz
  *
