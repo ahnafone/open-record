@@ -1,7 +1,12 @@
-# Open Record v0.0.9 (beta)
+# Open Record v0.0.10 (beta)
 
 Open Record is a vinyl record-shop listening room: browse the crates, build playlists, import your
-own music and play it on a virtual turntable. This is the ninth beta.
+own music and play it on a virtual turntable. This is the tenth beta.
+
+## What's new in v0.0.10
+
+- **The public server works in the desktop app:** turning on "Use the public Open Record server" used to leave the Account page saying accounts were not set up, because the desktop app's security policy blocked every request to the public server. Signing in, requesting access and syncing now work there.
+- **A desktop icon:** the packaged app's window now shows the vinyl record in the taskbar instead of a blank square.
 
 ## What's new in v0.0.9
 
