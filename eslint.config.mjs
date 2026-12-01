@@ -84,6 +84,11 @@ export default [
               onlyDependOnLibsWithTags: ['type:models'],
             },
             {
+              // Electron main/preload: shared domain constants and types only.
+              sourceTag: 'type:desktop',
+              onlyDependOnLibsWithTags: ['type:models'],
+            },
+            {
               // Downloader server (apps/server): shared types only, never app code.
               sourceTag: 'type:server',
               onlyDependOnLibsWithTags: ['type:models'],

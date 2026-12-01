@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PUBLIC_SERVER_URL } from '@open-record/models';
 import { session, type Session } from 'electron';
 import type { DesktopConfig } from './config';
 import { SERVER_ORIGIN, SERVER_PORT, SERVER_HOST } from './server';
@@ -32,9 +33,11 @@ export function createCspBuilder(
   getConfig: () => DesktopConfig,
   getLanUrl: () => string | null,
   webDir: string,
+  getRemoteSupabaseOrigin: () => string | null = () => null,
 ): () => string {
   const hashes = inlineScriptHashes(webDir);
-  return () => buildContentSecurityPolicy(getConfig(), getLanUrl(), hashes);
+  return () =>
+    buildContentSecurityPolicy(getConfig(), getLanUrl(), hashes, getRemoteSupabaseOrigin());
 }
 
 /** Strict CSP for the Angular build, with only the hosts the app actually uses. */
@@ -42,6 +45,7 @@ export function buildContentSecurityPolicy(
   config: DesktopConfig,
   lanUrl: string | null,
   scriptHashes: readonly string[] = [],
+  remoteSupabaseOrigin: string | null = null,
 ): string {
   const connect = new Set<string>([
     "'self'",
@@ -58,14 +62,15 @@ export function buildContentSecurityPolicy(
     connect.add(`ws://${new URL(lanUrl).host}`);
   }
 
+  // The public server ("Use the public Open Record server") is a cross-origin
+  // API from the fixed loopback renderer, so it must be explicit here. Its
+  // Supabase project is read at boot (retried on later loads); sign-in goes
+  // straight to that origin.
+  addOrigin(connect, publicServerOrigin());
+  addOrigin(connect, remoteSupabaseOrigin);
+
   const supabase = supabaseOrigin(config);
-  if (supabase) {
-    connect.add(supabase);
-    // Supabase Realtime is not used today, but a future feature should not
-    // require loosening the whole CSP.
-    if (supabase.startsWith('https://')) connect.add(`wss://${supabase.slice('https://'.length)}`);
-    else if (supabase.startsWith('http://')) connect.add(`ws://${supabase.slice('http://'.length)}`);
-  }
+  if (supabase) addOrigin(connect, supabase);
 
   const script = ["'self'", TURNSTILE_ORIGIN, ...scriptHashes.map((hash) => `'sha256-${hash}'`)];
   const directives = [
@@ -154,6 +159,54 @@ function supabaseOrigin(config: DesktopConfig): string | null {
   if (!config.supabaseUrl) return null;
   try {
     return new URL(config.supabaseUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Adds an origin and its websocket counterpart. Supabase Realtime is not used
+ * today, but a future feature should not require loosening the whole CSP.
+ */
+function addOrigin(connect: Set<string>, origin: string | null): void {
+  if (!origin) return;
+  connect.add(origin);
+  if (origin.startsWith('https://')) connect.add(`wss://${origin.slice('https://'.length)}`);
+  else if (origin.startsWith('http://')) connect.add(`ws://${origin.slice('http://'.length)}`);
+}
+
+/**
+ * A Supabase project origin the renderer may talk to, from config this app does
+ * not control (the public server's `/app-config`). Only http(s) origins are
+ * accepted; plain http only for loopback in development, so a hostile or broken
+ * response cannot widen the CSP to `javascript:`, `data:` or another protocol.
+ */
+export function parseSupabaseOrigin(value: unknown, allowLoopbackHttp = false): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password) return null;
+  const loopback =
+    url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
+  const loopbackHttp = allowLoopbackHttp && url.protocol === 'http:' && loopback;
+  if (url.protocol !== 'https:' && !loopbackHttp) return null;
+  try {
+    const origin = url.origin;
+    return origin && origin !== 'null' ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The public server's origin, or null when this build has none. */
+function publicServerOrigin(): string | null {
+  if (!PUBLIC_SERVER_URL) return null;
+  try {
+    return new URL(PUBLIC_SERVER_URL).origin;
   } catch {
     return null;
   }

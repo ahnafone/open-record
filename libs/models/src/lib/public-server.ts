@@ -6,5 +6,9 @@
  *
  * Set to the deployed public server URL. Set it to '' to hide the option in a
  * build. There is no build-time env override: edit this one constant.
+ *
+ * The desktop app reads it too: its renderer CSP must allow this origin (and
+ * the Supabase origin the server reports) or the public server is unreachable
+ * from the packaged app.
  */
 export const PUBLIC_SERVER_URL = 'https://open-record.uttarasoftware.ca';

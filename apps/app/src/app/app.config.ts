@@ -56,7 +56,7 @@ import { createNeighbourResolver } from './neighbour-resolver';
 import { lookupRemoteArtist, metadataFetch } from './metadata-fetch';
 import { createNetworkStatus } from './network-status';
 import { PlatformPairingScanner } from './pairing-scanner';
-import { PUBLIC_SERVER_URL } from './public-server.config';
+import { PUBLIC_SERVER_URL } from '@open-record/models';
 import {
   createCastFiles,
   createCastUploads,

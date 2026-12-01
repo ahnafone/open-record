@@ -53,6 +53,10 @@ extraResources:
     to: bin
   - from: apps/desktop/THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
+  # Window icon (Linux/Windows): the renderer origin is a fixed loopback URL,
+  # so the taskbar cannot infer one from a matched .desktop entry alone.
+  - from: apps/desktop/build/icon.png
+    to: icon.png
 
 extraMetadata:
   # Must equal the root package.json version: this is what app.getVersion()

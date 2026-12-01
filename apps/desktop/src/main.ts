@@ -1,8 +1,11 @@
+import { PUBLIC_SERVER_URL } from '@open-record/models';
+
 import {
   app,
   BrowserWindow,
   dialog,
   ipcMain,
+  net,
   session,
   shell,
   type IpcMainInvokeEvent,
@@ -24,6 +27,7 @@ import {
   isHttpsUrl,
   isLocalOrigin,
   lockPermissions,
+  parseSupabaseOrigin,
 } from './security';
 import { canSelfUpdate, createDesktopUpdater } from './updater';
 import {
@@ -48,6 +52,10 @@ const APP_TITLE = 'Open Record';
 const GUIDE_URL = 'https://github.com/ahnafone/open-record/blob/main/docs/desktop.md';
 const BUSY_ERROR = 'Another desktop operation is in progress. Try again in a moment.';
 const RELOAD_DELAY_MS = 100;
+/** Cap on the boot-time read of the public server's /app-config. */
+const PUBLIC_CONFIG_TIMEOUT_MS = 3_000;
+/** Wait before retrying a failed public-config read (the next load can recover). */
+const PUBLIC_CONFIG_RETRY_MS = 30_000;
 
 // Test/profile isolation must happen before Electron touches userData.
 app.setName(APP_TITLE);
@@ -67,8 +75,20 @@ let shutdownComplete = false;
 let actionBusy = false;
 let recovering = false;
 let reloadTimer: NodeJS.Timeout | null = null;
+/** Bumped by every load and every cancelled reload, so a stale async load does nothing. */
+let loadGeneration = 0;
 let allowDataNavigation = false;
 let ipcRegistered = false;
+/**
+ * The public server's Supabase origin, read at boot and retried on later loads.
+ * The renderer's CSP must allow it or sign-in is blocked when the public server
+ * is selected.
+ */
+let remoteSupabaseOrigin: string | null = null;
+/** The in-flight public-config read, so parallel loads share one request. */
+let remoteSupabaseLookup: Promise<void> | null = null;
+/** When the last read failed; retries wait for the cooldown after this. */
+let remoteSupabaseFailedAt = 0;
 
 const desktopUpdater = createDesktopUpdater({
   getWindow: () => win,
@@ -101,9 +121,62 @@ function activeLanUrl(): string | null {
   return config.lanEnabled && state.server === 'ready' ? lanUrl : null;
 }
 
+/**
+ * Reads the public server's `/app-config` in the main process (no CORS, no CSP)
+ * and remembers its Supabase origin for the renderer CSP. Non-fatal: when the
+ * public server is unreachable the app still starts on its local server.
+ */
+async function discoverRemoteSupabaseOrigin(): Promise<void> {
+  const base = PUBLIC_SERVER_URL.trim().replace(/\/+$/, '');
+  if (!base) return;
+  try {
+    const res = await net.fetch(`${base}/app-config`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(PUBLIC_CONFIG_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      console.error(`[desktop] public server config failed: HTTP ${res.status}`);
+      return;
+    }
+    const data = (await res.json()) as { supabaseUrl?: unknown };
+    const origin = parseSupabaseOrigin(data.supabaseUrl, !app.isPackaged);
+    if (!origin) {
+      console.error('[desktop] public server config has no usable Supabase origin');
+      return;
+    }
+    remoteSupabaseOrigin = origin;
+  } catch (err) {
+    console.error(`[desktop] could not read the public server config: ${errorText(err)}`);
+  }
+}
+
+/**
+ * Resolves the public server's Supabase origin once per process. A failed read
+ * is retried on a later load (at most once every 30 s) so a launch that started
+ * offline can recover without a full app restart. Never rejects.
+ */
+function ensureRemoteSupabaseOrigin(): Promise<void> {
+  if (remoteSupabaseOrigin) return Promise.resolve();
+  if (remoteSupabaseLookup) return remoteSupabaseLookup;
+  if (Date.now() - remoteSupabaseFailedAt < PUBLIC_CONFIG_RETRY_MS) return Promise.resolve();
+  remoteSupabaseLookup = discoverRemoteSupabaseOrigin().finally(() => {
+    remoteSupabaseLookup = null;
+    if (!remoteSupabaseOrigin) remoteSupabaseFailedAt = Date.now();
+  });
+  return remoteSupabaseLookup;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Window and renderer security                                               */
 /* -------------------------------------------------------------------------- */
+
+/** The window icon: the packaged extraResource, or the repo's build icon in dev. */
+function windowIcon(): string | undefined {
+  const path = app.isPackaged
+    ? join(process.resourcesPath, 'icon.png')
+    : join(__dirname, '..', '..', '..', '..', 'apps', 'desktop', 'build', 'icon.png');
+  return existsSync(path) ? path : undefined;
+}
 
 function ensureWindow(): BrowserWindow {
   if (win && !win.isDestroyed()) return win;
@@ -115,6 +188,7 @@ function ensureWindow(): BrowserWindow {
     minHeight: 600,
     show: false,
     title: APP_TITLE,
+    icon: windowIcon(),
     backgroundColor: '#171b20',
     autoHideMenuBar: true,
     webPreferences: {
@@ -162,6 +236,12 @@ function ensureWindow(): BrowserWindow {
 }
 
 async function loadApp(): Promise<void> {
+  const generation = ++loadGeneration;
+  // The document's CSP is fixed at load: make sure the public server's Supabase
+  // origin is known first, so a reload can recover from an offline launch.
+  await ensureRemoteSupabaseOrigin();
+  // A quit or a newer restart won while the origin was being read.
+  if (quitting || generation !== loadGeneration) return;
   const window = ensureWindow();
   allowDataNavigation = false;
   // Keep the screen the user was on (e.g. /desktop) when a config change
@@ -271,9 +351,13 @@ async function stopServer(): Promise<void> {
 
 /** Initial start + immediate load: there is no renderer to report to yet. */
 async function startAndLoad(): Promise<void> {
+  // Read the public server's project while the local server starts: the first
+  // document's CSP must already allow its Supabase origin for sign-in.
+  const publicConfig = ensureRemoteSupabaseOrigin();
   await stopServer();
   await startServer();
   setState('ready', null);
+  await publicConfig;
   try {
     await loadApp();
   } catch (err) {
@@ -315,6 +399,7 @@ function scheduleReload(): void {
 }
 
 function cancelScheduledReload(): void {
+  loadGeneration++;
   if (reloadTimer) {
     clearTimeout(reloadTimer);
     reloadTimer = null;
@@ -597,6 +682,13 @@ async function boot(): Promise<void> {
       () => config,
       () => activeLanUrl(),
       resources.webDir,
+      () => {
+        // A document loaded before the origin was known cannot sign in to the
+        // public server. Retry in the background (cooldown-limited) so the next
+        // document load carries it, without adding latency to this response.
+        void ensureRemoteSupabaseOrigin();
+        return remoteSupabaseOrigin;
+      },
     );
     installContentSecurityPolicy(csp);
     registerIpc();
